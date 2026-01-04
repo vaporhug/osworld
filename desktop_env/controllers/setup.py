@@ -24,11 +24,12 @@ from desktop_env.evaluators.metrics.utils import compare_urls
 from desktop_env.providers.aws.proxy_pool import get_global_proxy_pool, init_proxy_pool, ProxyInfo
 
 import dotenv
+
 # Load environment variables from .env file
 dotenv.load_dotenv()
 
-
-PROXY_CONFIG_FILE = os.getenv("PROXY_CONFIG_FILE", "evaluation_examples/settings/proxy/dataimpulse.json")  # Default proxy config file
+PROXY_CONFIG_FILE = os.getenv("PROXY_CONFIG_FILE",
+                              "evaluation_examples/settings/proxy/dataimpulse.json")  # Default proxy config file
 
 logger = logging.getLogger("desktopenv.setup")
 
@@ -38,8 +39,11 @@ init_proxy_pool(PROXY_CONFIG_FILE)  # initialize the global proxy pool
 
 MAX_RETRIES = 20
 
+
 class SetupController:
-    def __init__(self, vm_ip: str, server_port: int = 5000, chromium_port: int = 9222, vlc_port: int = 8080, cache_dir: str = "cache", client_password: str = "", screen_width: int = 1920, screen_height: int = 1080):
+    def __init__(self, vm_ip: str, server_port: int = 5000, chromium_port: int = 9222, vlc_port: int = 8080,
+                 cache_dir: str = "cache", client_password: str = "", screen_width: int = 1920,
+                 screen_height: int = 1080):
         self.vm_ip: str = vm_ip
         self.server_port: int = server_port
         self.chromium_port: int = chromium_port
@@ -55,7 +59,7 @@ class SetupController:
     def reset_cache_dir(self, cache_dir: str):
         self.cache_dir = cache_dir
 
-    def setup(self, config: List[Dict[str, Any]], use_proxy: bool = False)-> bool:
+    def setup(self, config: List[Dict[str, Any]], use_proxy: bool = False) -> bool:
         """
         Args:
             config (List[Dict[str, Any]]): list of dict like {str: Any}. each
@@ -66,7 +70,7 @@ class SetupController:
                     "parameters": dict like {str, Any} providing the keyword
                       parameters
                 }
-        """  
+        """
         self.use_proxy = use_proxy
         # make sure connection can be established
         logger.info(f"try to connect {self.http_server}")
@@ -79,10 +83,9 @@ class SetupController:
                 time.sleep(5)
                 retry += 1
                 logger.info(f"retry: {retry}/{MAX_RETRIES}")
-            
+
             if retry == MAX_RETRIES:
                 return False
-                
 
         for i, cfg in enumerate(config):
             config_type: str = cfg["type"]
@@ -92,18 +95,18 @@ class SetupController:
             # protocol
             setup_function: str = "_{:}_setup".format(config_type)
             assert hasattr(self, setup_function), f'Setup controller cannot find init function {setup_function}'
-            
+
             try:
-                logger.info(f"Executing setup step {i+1}/{len(config)}: {setup_function}")
+                logger.info(f"Executing setup step {i + 1}/{len(config)}: {setup_function}")
                 logger.debug(f"Setup parameters: {parameters}")
                 getattr(self, setup_function)(**parameters)
                 logger.info(f"SETUP COMPLETED: {setup_function}({str(parameters)})")
             except Exception as e:
-                logger.error(f"SETUP FAILED at step {i+1}/{len(config)}: {setup_function}({str(parameters)})")
+                logger.error(f"SETUP FAILED at step {i + 1}/{len(config)}: {setup_function}({str(parameters)})")
                 logger.error(f"Error details: {e}")
                 logger.error(f"Traceback: {traceback.format_exc()}")
-                raise Exception(f"Setup step {i+1} failed: {setup_function} - {e}") from e
-        
+                raise Exception(f"Setup step {i + 1} failed: {setup_function} - {e}") from e
+
         return True
 
     def _download_setup(self, files: List[Dict[str, str]]):
@@ -131,14 +134,14 @@ class SetupController:
                 e = None
                 for i in range(max_retries):
                     try:
-                        logger.info(f"Download attempt {i+1}/{max_retries} for {url}")
+                        logger.info(f"Download attempt {i + 1}/{max_retries} for {url}")
                         response = requests.get(url, stream=True, timeout=300)  # Add 5 minute timeout
                         response.raise_for_status()
-                        
+
                         # Get file size if available
                         total_size = int(response.headers.get('content-length', 0))
                         if total_size > 0:
-                            logger.info(f"File size: {total_size / (1024*1024):.2f} MB")
+                            logger.info(f"File size: {total_size / (1024 * 1024):.2f} MB")
 
                         downloaded_size = 0
                         with open(cache_path, 'wb') as f:
@@ -146,11 +149,12 @@ class SetupController:
                                 if chunk:
                                     f.write(chunk)
                                     downloaded_size += len(chunk)
-                                    if total_size > 0 and downloaded_size % (1024*1024) == 0:  # Log every MB
+                                    if total_size > 0 and downloaded_size % (1024 * 1024) == 0:  # Log every MB
                                         progress = (downloaded_size / total_size) * 100
                                         logger.info(f"Download progress: {progress:.1f}%")
-                        
-                        logger.info(f"File downloaded successfully to {cache_path} ({downloaded_size / (1024*1024):.2f} MB)")
+
+                        logger.info(
+                            f"File downloaded successfully to {cache_path} ({downloaded_size / (1024 * 1024):.2f} MB)")
                         downloaded = True
                         break
 
@@ -174,12 +178,14 @@ class SetupController:
             try:
                 logger.info(f"Uploading {os.path.basename(path)} to VM at {path}")
                 logger.debug("REQUEST ADDRESS: %s", self.http_server + "/setup" + "/upload")
-                response = requests.post(self.http_server + "/setup" + "/upload", headers=headers, data=form, timeout=600)  # 10 minute timeout for upload
+                response = requests.post(self.http_server + "/setup" + "/upload", headers=headers, data=form,
+                                         timeout=600)  # 10 minute timeout for upload
                 if response.status_code == 200:
                     logger.info(f"File uploaded successfully: {path}")
                     logger.debug("Upload response: %s", response.text)
                 else:
-                    logger.error(f"Failed to upload file {path}. Status code: {response.status_code}, Response: {response.text}")
+                    logger.error(
+                        f"Failed to upload file {path}. Status code: {response.status_code}, Response: {response.text}")
                     raise requests.RequestException(f"Upload failed with status {response.status_code}")
             except requests.exceptions.RequestException as e:
                 logger.error(f"An error occurred while trying to upload {path}: {e}")
@@ -291,12 +297,15 @@ class SetupController:
         try:
             # The server-side call is now blocking and can take time.
             # We set a timeout that is slightly longer than the server's timeout (1800s).
-            response = requests.post(self.http_server + "/setup" + "/open_file", headers=headers, data=payload, timeout=1810)
+            response = requests.post(self.http_server + "/setup" + "/open_file", headers=headers, data=payload,
+                                     timeout=1810)
             response.raise_for_status()  # This will raise an exception for 4xx and 5xx status codes
             logger.info("Command executed successfully: %s", response.text)
         except requests.exceptions.RequestException as e:
-            logger.error(f"Failed to open file '{path}'. An error occurred while trying to send the request or the server responded with an error: {e}")
-            raise Exception(f"Failed to open file '{path}'. An error occurred while trying to send the request or the server responded with an error: {e}") from e
+            logger.error(
+                f"Failed to open file '{path}'. An error occurred while trying to send the request or the server responded with an error: {e}")
+            raise Exception(
+                f"Failed to open file '{path}'. An error occurred while trying to send the request or the server responded with an error: {e}") from e
 
     def _launch_setup(self, command: Union[str, List[str]], shell: bool = False):
         if not command:
@@ -305,7 +314,7 @@ class SetupController:
         if not shell and isinstance(command, str) and len(command.split()) > 1:
             logger.warning("Command should be a list of strings. Now it is a string. Will split it by space.")
             command = command.split()
-            
+
         if command[0] == "google-chrome" and self.use_proxy:
             command.append("--proxy-server=http://127.0.0.1:18888")  # Use the proxy server set up by _proxy_setup
 
@@ -361,6 +370,7 @@ class SetupController:
                     item = item.replace("{SCREEN_HEIGHT}", str(height))
                     new_command_list.append(item)
                 return new_command_list
+
         command = replace_screen_env_in_command(command)
         payload = json.dumps({"command": command, "shell": shell})
         headers = {"Content-Type": "application/json"}
@@ -410,7 +420,7 @@ class SetupController:
             shell: bool = False
     ):
         """Execute command with verification of results
-        
+
         Args:
             command: Command to execute
             verification: Dict with verification criteria:
@@ -424,9 +434,9 @@ class SetupController:
             raise Exception("Empty command to launch.")
 
         verification = verification or {}
-        
+
         payload = json.dumps({
-            "command": command, 
+            "command": command,
             "shell": shell,
             "verification": verification,
             "max_wait_time": max_wait_time,
@@ -435,8 +445,8 @@ class SetupController:
         headers = {"Content-Type": "application/json"}
 
         try:
-            response = requests.post(self.http_server + "/setup" + "/execute_with_verification", 
-                                   headers=headers, data=payload, timeout=max_wait_time + 10)
+            response = requests.post(self.http_server + "/setup" + "/execute_with_verification",
+                                     headers=headers, data=payload, timeout=max_wait_time + 10)
             if response.status_code == 200:
                 result = response.json()
                 logger.info("Command executed and verified successfully: %s -> %s"
@@ -511,7 +521,7 @@ class SetupController:
 
     def _proxy_setup(self, client_password: str = ""):
         """Setup system-wide proxy configuration using proxy pool
-        
+
         Args:
             client_password (str): Password for sudo operations, defaults to "password"
         """
@@ -524,30 +534,32 @@ class SetupController:
                 time.sleep(5)
                 retry += 1
                 logger.info(f"retry: {retry}/{MAX_RETRIES}")
-            
+
             if retry == MAX_RETRIES:
                 return False
-            
+
         # Get proxy from global proxy pool
         proxy_pool = get_global_proxy_pool()
         current_proxy = proxy_pool.get_next_proxy()
-        
+
         if not current_proxy:
             logger.error("No proxy available from proxy pool")
             raise Exception("No proxy available from proxy pool")
-        
+
         # Format proxy URL
         proxy_url = proxy_pool._format_proxy_url(current_proxy)
         logger.info(f"Setting up proxy: {current_proxy.host}:{current_proxy.port}")
-        
-        # Configure system proxy environment variables  
+
+        # Configure system proxy environment variables
         proxy_commands = [
-            f"echo '{client_password}' | sudo -S bash -c \"apt-get update\"", ## TODO: remove this line if ami is already updated
-            f"echo '{client_password}' | sudo -S bash -c \"apt-get install -y tinyproxy\"", ## TODO: remove this line if tinyproxy is already installed
+            f"echo '{client_password}' | sudo -S bash -c \"apt-get update\"",
+            ## TODO: remove this line if ami is already updated
+            f"echo '{client_password}' | sudo -S bash -c \"apt-get install -y tinyproxy\"",
+            ## TODO: remove this line if tinyproxy is already installed
             f"echo '{client_password}' | sudo -S bash -c \"echo 'Port 18888' > /tmp/tinyproxy.conf\"",
             f"echo '{client_password}' | sudo -S bash -c \"echo 'Allow 127.0.0.1' >> /tmp/tinyproxy.conf\"",
             f"echo '{client_password}' | sudo -S bash -c \"echo 'Upstream http {current_proxy.username}:{current_proxy.password}@{current_proxy.host}:{current_proxy.port}' >> /tmp/tinyproxy.conf\"",
-            
+
             # CML commands to set environment variables for proxy
             f"echo 'export http_proxy={proxy_url}' >> ~/.bashrc",
             f"echo 'export https_proxy={proxy_url}' >> ~/.bashrc",
@@ -563,9 +575,9 @@ class SetupController:
                 logger.error(f"Failed to execute proxy setup command: {e}")
                 proxy_pool.mark_proxy_failed(current_proxy)
                 raise
-        
+
         self._launch_setup(["tinyproxy -c /tmp/tinyproxy.conf -d"], shell=True)
-        
+
         # Reload environment variables
         reload_cmd = "source /etc/environment"
         try:
@@ -858,16 +870,16 @@ class SetupController:
                 cursor = conn.cursor()
 
                 cursor.execute('''
-                    INSERT INTO urls (url, title, visit_count, typed_count, last_visit_time, hidden)
-                    VALUES (?, ?, ?, ?, ?, ?)
-                ''', (url, title, 1, 0, chrome_timestamp, 0))
+                               INSERT INTO urls (url, title, visit_count, typed_count, last_visit_time, hidden)
+                               VALUES (?, ?, ?, ?, ?, ?)
+                               ''', (url, title, 1, 0, chrome_timestamp, 0))
 
                 url_id = cursor.lastrowid
 
                 cursor.execute('''
-                    INSERT INTO visits (url, visit_time, from_visit, transition, segment_id, visit_duration)
-                    VALUES (?, ?, ?, ?, ?, ?)
-                ''', (url_id, chrome_timestamp, 0, 805306368, 0, 0))
+                               INSERT INTO visits (url, visit_time, from_visit, transition, segment_id, visit_duration)
+                               VALUES (?, ?, ?, ?, ?, ?)
+                               ''', (url_id, chrome_timestamp, 0, 805306368, 0, 0))
 
                 conn.commit()
                 conn.close()
@@ -917,4 +929,5 @@ class SetupController:
             except requests.exceptions.RequestException as e:
                 logger.error("An error occurred while trying to send the request: %s", e)
 
-            self._execute_setup(["sudo chown -R user:user /home/user/.config/google-chrome/Default/History"], shell=True)
+            self._execute_setup(["sudo chown -R user:user /home/user/.config/google-chrome/Default/History"],
+                                shell=True)
