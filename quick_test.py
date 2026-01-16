@@ -1,86 +1,120 @@
 import os
 import time
 from desktop_env.desktop_env import DesktopEnv
-from mm_agents.agent import PromptAgent  # <--- 1. 引入 Agent
-from dotenv import load_dotenv  # <--- 新增
+from mm_agents.agent import PromptAgent
+from dotenv import load_dotenv
 
-# 加载 .env 文件（默认读取当前目录下的 .env）
+# 加载环境变量
 load_dotenv()
-# 确保你有 API Key，如果没有在系统设置，可以在这里临时设置
-# os.environ["OPENAI_API_KEY"] = "sk-..."
-print(os.environ["OPENAI_API_BASE"])
-print(os.environ["OPENAI_API_KEY"])
-# 定义任务
+
+# ================= 1. 定义一个“中等难度”的 CLI 任务 =================
+# 任务：在 Documents 目录下创建一个名为 system_check.sh 的脚本，
+# 内容是打印 "System OK"，使其可执行，并运行它。
 task = {
-    "id": "demo-create-file-agent",
-    "instruction": "Create a new text file named 'hello_ai.txt' on the Desktop.",  # 指令改得自然一点
-    "config": [],  # 这里留空，让 Agent 自己去处理
+    "id": "cli-script-task",
+    "instruction": """
+    Please perform the following operations in the terminal:
+    1. Navigate to the 'Documents' directory.
+    2. Create a shell script named 'system_check.sh'.
+    3. The script should output the text "System OK".
+    4. Make the script executable.
+    5. Run the script to verify the output.
+    """,
+    "config": [],
     "evaluator": {
+        # 评测标准：检查文件是否存在，是否可执行，内容是否正确
         "func": "check_include_exclude",
         "result": {
             "type": "vm_command_line",
-            "command": "bash -lc 'test -f ~/Desktop/hello_ai.txt && echo OK || echo FAIL'"
+            # 这是一个复合检查命令：
+            # 1. test -x 检查是否可执行
+            # 2. grep 检查内容
+            # 3. 运行脚本看输出
+            "command": "bash -lc 'cd ~/Documents && test -x system_check.sh && ./system_check.sh'"
         },
-        "expected": {"type": "rule", "rules": {"include": ["OK"], "exclude": ["FAIL"]}},
+        "expected": {
+            "type": "rule",
+            "rules": {
+                "include": ["System OK"],  # 期望输出中包含 System OK
+                "exclude": ["Permission denied", "No such file"]
+            }
+        },
     }
 }
 
-# 2. 初始化环境
-# observation_type="screenshot_a11y_tree" 是目前最强的模式（视觉+DOM树）
+# ================= 2. 初始化环境 (CLI 模式) =================
+print("[Init] Initializing DesktopEnv in CLI Mode...")
 env = DesktopEnv(
-    provider_name="vmware",
-    action_space="pyautogui",
-    require_a11y_tree=True,
-    snapshot_name="v1"
+    provider_name="vmware",  # 或者 "docker"
+    action_space="cli",  # <--- 【关键】指定新的 Action Space
+    require_a11y_tree=False,  # CLI 模式不需要 A11y 树
+    require_terminal=True,  # 需要终端输出
+    snapshot_name="v1"  # 你的快照名称
 )
 
-# 3. 初始化 Agent (大脑)
+# ================= 3. 初始化 Agent (CLI 模式) =================
+print("[Init] Initializing PromptAgent...")
 agent = PromptAgent(
-    model="gpt-4o",  # 指定模型
-    max_tokens=1500,  # 思考的最大长度
+    model="gpt-4o",
+    max_tokens=1024,
     top_p=0.9,
-    temperature=1.0,
-    action_space="pyautogui",  # 必须和 env 一致
-    observation_type="screenshot_a11y_tree",  # 必须和 env 一致
-    max_trajectory_length=3  # 上下文记忆长度，显存够大可以设大点
+    temperature=0.1,  # CLI 操作建议降低温度，这就精确性要求高
+    action_space="cli",  # <--- 【关键】必须和 Env 一致
+    observation_type="cli_text",  # <--- 【关键】指定只看纯文本
+    max_trajectory_length=10  # 记忆长度
 )
 
-print("正在重置环境...")
+# ================= 4. 重置与启动 =================
+print("[Reset] Resetting Environment and Agent...")
+# 这会触发 env.reset -> controller.init_persistent_terminal
 obs = env.reset(task_config=task)
-agent.reset()  # Agent 也需要重置（清空短期记忆）
+agent.reset()
 
-print("Agent 开始接管操作...")
-max_steps = 10  # 给它 10 步的机会
+print("=" * 50)
+print("CLI Agent 测试开始")
+print(f"初始终端输出:\n{obs.get('terminal', '')}")
+print("=" * 50)
+
+max_steps = 15
 step_idx = 0
 done = False
 
-# 4. 核心循环 (The Loop)
+# ================= 5. 核心循环 =================
 while not done and step_idx < max_steps:
-    print(f"\n--- Step {step_idx + 1} ---")
+    print(f"\n>>> Step {step_idx + 1}")
 
     # A. 思考 (Predict)
-    # 传入指令和当前的观察(截图+树)，返回回复和动作列表
+    # Agent 会看到 obs['terminal'] 中的文本历史
     response, actions = agent.predict(task['instruction'], obs)
 
-    print(f"Agent 想法: {response}")
-    print(f"Agent 动作: {actions}")
+    print(f"[Agent Thought]:\n{response}")
 
     # B. 行动 (Act)
+    # actions 应该是一个包含 Bash 命令字符串的列表，例如 ['cd Documents']
     for action in actions:
-        if action.strip() == "": continue
+        if not action or action.strip() == "": continue
 
-        # 执行动作
+        # 这里的 action 是纯文本命令字符串
+        print(f"[Agent Command]: {action}")
+
+        # 执行动作 -> 发送命令 -> 轮询等待 -> 获取完整输出
         obs, reward, done, info = env.step(action)
 
-        # 如果 Agent 觉得做完了（有些 Agent 会输出 DONE），或者任务强制结束
+        # 打印当前这一步产生的终端输出（给人类观察）
+        current_output = obs.get('terminal', '')
+        print(f"--- Terminal Output ---\n{current_output}\n-----------------------")
+
         if done:
+            print("[System] Agent signaled DONE.")
             break
 
     step_idx += 1
-    time.sleep(2)  # 稍微等一下让界面刷新
+    # CLI 模式其实不需要额外的 sleep，因为 env.step 内部已经有了轮询等待
+    # 但为了观察日志不至于刷太快，可以留着
+    time.sleep(1)
 
-# 5. 评分
-print("\n正在评分...")
+# ================= 6. 评分 =================
+print("\n[Evaluation] Evaluating task...")
 score = env.evaluate()
 print(f"最终得分: {score}")
 

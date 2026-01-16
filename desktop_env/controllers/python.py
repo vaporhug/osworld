@@ -575,3 +575,53 @@ class PythonController:
 
         logger.error("Failed to get directory tree.")
         return None
+
+    # ================= CLI Agent Additions =================
+
+    def init_persistent_terminal(self):
+        """初始化远程 PTY Shell"""
+        for _ in range(self.retry_times):
+            try:
+                # 对应 Server 的 /terminal/init
+                response = requests.post(self.http_server + "/terminal/init", timeout=5)
+                if response.status_code == 200:
+                    logger.info("Persistent terminal initialized")
+                    return True
+                else:
+                    logger.error(f"Init terminal failed: {response.text}")
+            except Exception as e:
+                logger.error("Failed to init terminal: %s", e)
+            time.sleep(1)
+        return False
+
+    def send_terminal_command(self, command: str):
+        """发送命令（只负责输入，不等待结果）"""
+        # 确保命令末尾有换行，模拟回车
+        if not command.endswith('\n'):
+            command += '\n'
+
+        payload = {"command": command}
+        for _ in range(self.retry_times):
+            try:
+                # 对应 Server 的 /terminal/input
+                response = requests.post(self.http_server + "/terminal/input", json=payload, timeout=5)
+                if response.status_code == 200:
+                    return True
+                else:
+                    logger.error(f"Send command failed: {response.text}")
+            except Exception as e:
+                logger.error("Failed to send command: %s", e)
+        return False
+
+    def get_pty_output(self):
+        """获取 PTY 的增量输出 (后台进程)"""
+        # 对应 Server 的 /terminal/output (路由地址不变，只是 Python 函数名变了)
+        for _ in range(self.retry_times):
+            try:
+                response = requests.get(self.http_server + "/terminal/output", timeout=10)
+                if response.status_code == 200:
+                    return response.json().get("output", "")
+            except Exception as e:
+                logger.error("Failed to get PTY output: %s", e)
+        return ""
+

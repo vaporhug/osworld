@@ -118,7 +118,7 @@ class DesktopEnv(gym.Env):
             region (str): the region for allocate machines, work for cloud services, default to  "us-east-1"
             path_to_vm (str): path to .vmx file
             snapshot_name (str): snapshot name to revert to, default to "init_state"
-            action_space (str): "computer_13" | "pyautogui"
+            action_space (str): "computer_13" | "pyautogui" | "cli"
             cache_dir (str): cache directory to cache task-related stuffs like
               reference file for evaluation
             screen_size (Tuple[int]): screen size of the VM
@@ -185,7 +185,7 @@ class DesktopEnv(gym.Env):
 
         # mode: human or machine
         self.instruction = None
-        assert action_space in ["computer_13", "pyautogui", "claude_computer_use", "autoglm_computer_use"]
+        assert action_space in ["computer_13", "pyautogui", "claude_computer_use", "autoglm_computer_use", "cli"]
         self.action_space = action_space  # todo: refactor it to the ActType
 
         # episodic stuffs, like counters, will be updated or reset
@@ -193,6 +193,10 @@ class DesktopEnv(gym.Env):
         self._traj_no: int = -1
         self._step_no: int = 0
         self.action_history: List[Dict[str, any]] = []
+
+        # for cli mode
+        self.magic_prompt = "<OSWORLD_CMD_DONE>"
+        self._latest_cli_output = ""
 
 
     def _start_emulator(self):
@@ -248,6 +252,7 @@ class DesktopEnv(gym.Env):
         self._traj_no += 1
         self._step_no = 0
         self.action_history.clear()
+        self._latest_cli_output = ""
 
         for attempt in range(MAX_RETRIES):
             # Only revert to snapshot if environment has been used (step/setup)
@@ -287,6 +292,12 @@ class DesktopEnv(gym.Env):
                     # Mark environment as used when setup is successfully executed
                     if self.config:  # Only mark as used if there were actual setup operations
                         self.is_environment_used = True
+                        if self.action_space == "cli":
+                            logger.info("Initializing Persistent PTY Terminal...")
+                            if not self.controller.init_persistent_terminal():
+                                logger.error("Failed to init persistent terminal!")
+                            else:
+                                self._latest_cli_output = self._wait_for_command_finish(timeout=5)
                     break
                 else:
                     logger.error(
@@ -303,13 +314,43 @@ class DesktopEnv(gym.Env):
         observation = self._get_obs()
         return observation
 
+    def _wait_for_command_finish(self, timeout=300): #TODO timeout
+        """
+        轮询 PTY 输出，直到检测到 MAGIC_PROMPT 或超时。
+        返回清洗后的完整输出。
+        """
+        full_output = ""
+        start_time = time.time()
+
+        while time.time() - start_time < timeout:
+            # 调用你修改后的 controller 方法
+            chunk = self.controller.get_pty_output()
+            print(f"DEBUG CHUNK: {repr(chunk)}")
+
+            if chunk:
+                full_output += chunk
+
+            # 检查是否包含结束标记
+            if self.magic_prompt in full_output:
+                # 移除 Magic Prompt，替换为人类可读的标准提示符，或者直接留空让 Agent 只要看到内容结束即可
+                # 这里我们替换为标准的 user@osworld:~$ 以增强 Agent 的沉浸感
+                clean_output = full_output.replace(self.magic_prompt, "\nuser@osworld:~$ ")
+                return clean_output
+
+            time.sleep(0.2)  # 避免请求过于频繁
+
+        # 超时处理：返回已获取的内容，并加上超时提示
+        logger.warning(f"CLI Command timed out after {timeout}s")
+        return full_output + "\n[SYSTEM: Command Execution Timed Out]"
+
     def _get_obs(self):
         # We provide screenshot, accessibility_tree (optional), terminal (optional), and instruction.
         # can be customized and scaled
         return {
-            "screenshot": self.controller.get_screenshot(),
-            "accessibility_tree": self.controller.get_accessibility_tree() if self.require_a11y_tree else None,
-            "terminal": self.controller.get_terminal_output() if self.require_terminal else None,
+            "screenshot": self.controller.get_screenshot() if self.action_space != "cli" else None,
+            "accessibility_tree": self.controller.get_accessibility_tree() if self.require_a11y_tree and self.action_space != "cli" else None,
+            "terminal": self._latest_cli_output if self.action_space == "cli" else (
+                self.controller.get_terminal_output() if self.require_terminal else None),
             "instruction": self.instruction
         }
 
@@ -400,9 +441,28 @@ class DesktopEnv(gym.Env):
                 done = True
                 info = {"done": True}
 
-        if self.action_space == "computer_13":
+        if self.action_space == "cli":
+            # 假设 action 就是纯文本命令字符串 (e.g. "ls -la")
+            # 如果你的 Agent 输出的是 JSON {"command": "ls"}, 这里需要解析一下
+            if not ( action in ['WAIT', 'FAIL', 'DONE'] or (
+                    type(action) == dict and action.get('action_type') in ['WAIT', 'FAIL', 'DONE'])):
+
+                command_str = action
+                if isinstance(action, dict):
+                    command_str = action.get("command", "")
+
+                # 1. 发送命令
+                if not self.controller.send_terminal_command(command_str):
+                    info["error"] = "Failed to send command to VM"
+                    self._latest_cli_output = "[SYSTEM ERROR: Connection to terminal failed]"
+                else:
+                    # 2. 轮询等待结果
+                    # 这里不需要 sleep(pause)，因为轮询本身就包含了等待
+                    self._latest_cli_output = self._wait_for_command_finish()
+        elif self.action_space == "computer_13":
             # the set of all possible actions defined in the action representation
             self.controller.execute_action(action)
+            time.sleep(pause)
         elif self.action_space == "pyautogui" or self.action_space == "claude_computer_use":
             if action in ['WAIT', 'FAIL', 'DONE'] or (type(action) == dict and action.get('action_type') in ['WAIT', 'FAIL', 'DONE']):
                 self.controller.execute_action(action)
@@ -416,8 +476,9 @@ class DesktopEnv(gym.Env):
                     # Fix PyAutoGUI '<' character bug before execution
                     fixed_command = _fix_pyautogui_less_than_bug(action['command'])
                     self.controller.execute_python_command(fixed_command)
+            time.sleep(pause)
 
-        time.sleep(pause)
+
         observation = self._get_obs()
 
         return observation, reward, done, info

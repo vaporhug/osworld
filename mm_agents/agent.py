@@ -26,11 +26,11 @@ from mm_agents.accessibility_tree_wrap.heuristic_retrieve import filter_nodes, d
 from mm_agents.prompts import SYS_PROMPT_IN_SCREENSHOT_OUT_CODE, SYS_PROMPT_IN_SCREENSHOT_OUT_ACTION, \
     SYS_PROMPT_IN_A11Y_OUT_CODE, SYS_PROMPT_IN_A11Y_OUT_ACTION, \
     SYS_PROMPT_IN_BOTH_OUT_CODE, SYS_PROMPT_IN_BOTH_OUT_ACTION, \
-    SYS_PROMPT_IN_SOM_OUT_TAG
+    SYS_PROMPT_IN_SOM_OUT_TAG, SYS_PROMPT_CLI_TEXT
 
 logger = logging.getLogger("desktopenv.agent")
 
-pure_text_settings = ['a11y_tree']
+pure_text_settings = ['a11y_tree','cli_text']
 
 attributes_ns_ubuntu = "https://accessibility.windows.example.org/ns/attributes"
 attributes_ns_windows = "https://accessibility.windows.example.org/ns/attributes"
@@ -233,7 +233,7 @@ class PromptAgent:
             temperature=0.5,
             action_space="computer_13",
             observation_type="screenshot_a11y_tree",
-            # observation_type can be in ["screenshot", "a11y_tree", "screenshot_a11y_tree", "som"]
+            # observation_type can be in ["screenshot", "a11y_tree", "screenshot_a11y_tree", "som","cli_text"]
             max_trajectory_length=3,
             a11y_tree_max_tokens=10000,
             client_password="password"
@@ -281,6 +281,11 @@ class PromptAgent:
                 self.system_message = SYS_PROMPT_IN_SOM_OUT_TAG
             else:
                 raise ValueError("Invalid action space: " + action_space)
+        elif observation_type == "cli_text":
+            if action_space == "cli":
+                self.system_message = SYS_PROMPT_CLI_TEXT
+            else:
+                raise ValueError("Invalid action space for cli_text: " + action_space)
         else:
             raise ValueError("Invalid experiment type: " + observation_type)
         
@@ -399,6 +404,18 @@ class PromptAgent:
                         }
                     ]
                 })
+            if self.observation_type == "cli_text":
+                _terminal_content = previous_obs.get("terminal", "")
+
+                messages.append({
+                    "role": "user",
+                    "content": [
+                        {
+                            "type": "text",
+                            "text": f"Terminal Output:\n{_terminal_content}\nWhat is your next command?"
+                        }
+                    ]
+                })
             else:
                 raise ValueError("Invalid observation_type type: " + self.observation_type)  # 1}}}
 
@@ -507,6 +524,26 @@ class PromptAgent:
                             "url": f"data:image/png;base64,{base64_image}",
                             "detail": "high"
                         }
+                    }
+                ]
+            })
+        elif self.observation_type == "cli_text":
+            # 获取当前的 terminal output
+            current_terminal_content = obs.get("terminal", "")
+
+            # 记录到历史中
+            self.observations.append({
+                "screenshot": None,
+                "accessibility_tree": None,
+                "terminal": current_terminal_content
+            })
+
+            messages.append({
+                "role": "user",
+                "content": [
+                    {
+                        "type": "text",
+                        "text": f"Terminal Output:\n{current_terminal_content}\nWhat is your next command?"
                     }
                 ]
             })
@@ -1132,6 +1169,25 @@ class PromptAgent:
 
             self.actions.append(actions)
 
+            return actions
+        elif self.observation_type == "cli_text":
+            if self.action_space == "cli":
+                # 复用 parse_code_from_string，它能提取 ```bash ... ``` 中的内容
+                # 注意：parse_code_from_string 返回的是列表
+                actions = parse_code_from_string(response)
+
+                # 如果没有解析出代码块，有些模型可能会直接返回命令（不带 markdown）
+                # 这里可以做一个 fallback，或者强制模型必须用 markdown
+                if not actions and "```" not in response:
+                    actions = [response.strip()]
+
+                # 我们的 step 函数期望接收单个字符串，但在 self.actions 历史里我们存列表保持一致性
+                # 实际上 step 调用时取 actions[0] 即可，或者在这里处理
+                pass
+            else:
+                raise ValueError("Invalid action space: " + self.action_space)
+
+            self.actions.append(actions)
             return actions
 
     def reset(self, _logger=None, vm_ip=None, **kwargs):
